@@ -1,0 +1,23 @@
+# Exact-pinned dependencies. These mirror [cerebrium.dependencies.pip] in
+# cerebrium.toml and are what you install locally for `uvicorn main:app` + the
+# mock test (no GPU needed when TTS_ENGINE=mock).
+#
+# For TTS_ENGINE=system on Windows/Linux, also: `pip install pyttsx3`
+# (macOS uses the built-in `say`, nothing extra needed). Not required for mock.
+#
+# NOTE on torch/CUDA: on the Cerebrium T4 the base image provides CUDA, so the
+# pinned torch wheel resolves to a CUDA build automatically. For a LOCAL CPU box
+# (Mac/Linux) you can install the CPU wheels, or just run the mock path which
+# never imports torch.
+
+# --- TTS engine (XTTS-v2, zero-shot cloning + streaming) ---
+torch==2.1.2
+torchaudio==2.1.2
+coqui-tts==0.24.1          # maintained fork of Coqui TTS; provides TTS.tts.models.xtts
+
+# --- Web / streaming service ---
+fastapi==0.111.0
+uvicorn[standard]==0.30.6
+websockets==12.0
+httpx==0.27.0
+numpy==1.26.4

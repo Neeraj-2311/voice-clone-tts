@@ -1,0 +1,61 @@
+# Cerebrium v4 deployment config for a streaming, voice-cloning TTS service.
+#
+# This uses Cerebrium's CUSTOM RUNTIME so we run a real ASGI/FastAPI app with
+# WebSockets (the default Cerebrium `predict` wrapper is request/response only
+# and cannot stream over WS). Cerebrium starts our app with the `entrypoint`
+# command and routes traffic to `port`.
+
+[cerebrium.deployment]
+name = "voice-clone-tts"
+python_version = "3.11"
+disable_auth = false                 # keep JWT auth on; the LiveKit plugin sends the token
+# Give the first boot room: even with the weights baked in, loading XTTS onto
+# the T4 + warmup takes a bit. (Default 10 min; 830s is the max Cerebrium allows.)
+deployment_initialization_timeout = 830
+# Whitelist only what the container actually runs (the entrypoint `uvicorn
+# main:app` imports main.py -> tts_engine.py). This keeps the upload tiny and
+# never sweeps in .venv/.git/__pycache__ (cerebrium.toml is always included).
+include = ["main.py", "tts_engine.py", "requirements.txt"]
+exclude = [".venv", ".git", "__pycache__", "*.pyc", "output_cloned.wav", "voices"]
+# Build-time setup. shell_commands run AFTER the pip deps are installed, so:
+#  1) system libs: ffmpeg (mp3 decode) + libsndfile (wav I/O)
+#  2) BAKE the XTTS-v2 weights into the image at /opt/tts so runtime cold starts
+#     skip the slow ~2 GB download. TTS_HOME must match the runtime value set in
+#     tts_engine.py. chmod so the (non-root) runtime user can read them.
+shell_commands = [
+  "apt-get update && apt-get install -y ffmpeg libsndfile1",
+  "TTS_HOME=/opt/tts COQUI_TOS_AGREED=1 python -c \"from TTS.utils.manage import ModelManager as M; M().download_model('tts_models/multilingual/multi-dataset/xtts_v2')\" && chmod -R a+rX /opt/tts",
+]
+
+[cerebrium.hardware]
+compute = "TURING_T4"                # NVIDIA T4 (16 GB VRAM)
+cpu = 2.0                            # XTTS does CPU-side work (latents, audio decode)
+memory = 8.0                         # GB host RAM — headroom for the XTTS checkpoint load
+gpu_count = 1
+
+[cerebrium.scaling]
+min_replicas = 0                     # scale to zero when idle (cold start on first call)
+max_replicas = 2
+# Keep a replica warm a little after a call so back-to-back sessions stay fast.
+cooldown = 60                        # seconds
+replica_concurrency = 1             # one synthesis stream per replica (T4 is single-stream)
+
+[cerebrium.dependencies.pip]
+torch = "==2.1.2"
+torchaudio = "==2.1.2"
+"coqui-tts" = "==0.24.1"             # maintained XTTS-v2 fork (imports as `TTS`)
+fastapi = "==0.111.0"
+uvicorn = "==0.30.6"
+websockets = "==12.0"
+httpx = "==0.27.0"
+numpy = "==1.26.4"
+
+[cerebrium.runtime.custom]
+port = 5000
+# Exec/array form (like a Dockerfile ENTRYPOINT). The runtime execs this directly
+# WITHOUT a shell, so a single-string command is treated as one filename and
+# fails with "No such file or directory". Split into argv: `python -m uvicorn`
+# (python is on PATH; -m runs uvicorn from the same env the deps installed into).
+entrypoint = ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "5000", "--ws", "websockets"]
+healthcheck_endpoint = "/health"     # liveness: 200 as soon as the server is up
+readycheck_endpoint = "/ready"       # readiness: 200 only once the model is on the GPU

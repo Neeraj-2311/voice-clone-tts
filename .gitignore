@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+output_cloned.wav
+voices/
+.env
+.DS_Store
